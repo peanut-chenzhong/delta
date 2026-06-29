@@ -17,7 +17,7 @@
 import java.nio.file.Files
 import TestParallelization._
 
-val sparkVersion = "4.0.1"
+val sparkVersion = "4.0.0"
 val scala212 = "2.12.18"
 val scala213 = "2.13.13"
 val default_scala_version = scala213
