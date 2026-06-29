@@ -21,6 +21,96 @@ import subprocess
 from os import path
 import shutil
 import argparse
+import sys
+
+
+def get_sbt_command(root_dir):
+    local_sbt = path.join(root_dir, "build", "sbt")
+    if os.name == "nt":
+        bash = (
+            shutil.which("bash") or
+            (r"C:\Program Files\Git\bin\bash.exe"
+             if path.exists(r"C:\Program Files\Git\bin\bash.exe") else None) or
+            (r"C:\Program Files\Git\usr\bin\bash.exe"
+             if path.exists(r"C:\Program Files\Git\usr\bin\bash.exe") else None)
+        )
+        if bash and path.exists(local_sbt):
+            return [bash, local_sbt]
+        sbt = shutil.which("sbt") or shutil.which("sbt.bat") or "sbt"
+        return [sbt]
+    return [local_sbt]
+
+
+def get_spark_submit_executable():
+    if os.name == "nt":
+        candidates = [
+            shutil.which("spark-submit.cmd"),
+            shutil.which("spark-submit"),
+            path.join(sys.exec_prefix, "Scripts", "spark-submit.cmd"),
+        ]
+        try:
+            import pyspark  # pylint: disable=import-outside-toplevel
+            candidates.append(path.join(path.dirname(pyspark.__file__), "bin", "spark-submit.cmd"))
+        except ImportError:
+            pass
+        for candidate in candidates:
+            if candidate and path.exists(candidate):
+                return candidate
+        return "spark-submit"
+
+    candidates = [shutil.which("spark-submit")]
+    try:
+        import pyspark  # pylint: disable=import-outside-toplevel
+        candidates.append(path.join(path.dirname(pyspark.__file__), "bin", "spark-submit"))
+    except ImportError:
+        pass
+    for candidate in candidates:
+        if candidate and path.exists(candidate):
+            return candidate
+    return "spark-submit"
+
+
+def get_spark_submit_env():
+    spark_env = {
+        "PYSPARK_PYTHON": sys.executable,
+        "PYSPARK_DRIVER_PYTHON": sys.executable
+    }
+    try:
+        import pyspark  # pylint: disable=import-outside-toplevel
+        spark_env["SPARK_HOME"] = path.dirname(pyspark.__file__)
+    except ImportError:
+        pass
+    return spark_env
+
+
+def get_local_maven_repo_dir():
+    candidates = [
+        os.environ.get("DELTA_LOCAL_MAVEN_REPO"),
+        "D:/work/maven-repo",
+        os.path.expanduser("~/.m2/repository"),
+    ]
+    for candidate in candidates:
+        if candidate and os.path.exists(candidate):
+            return os.path.abspath(candidate)
+    return None
+
+
+def to_file_uri(local_path):
+    normalized = os.path.abspath(local_path).replace("\\", "/")
+    if normalized[1:3] == ":/":
+        return f"file:///{normalized}"
+    return f"file://{normalized}"
+
+
+def get_artifact_name(version):
+    return "core"
+
+
+def publish_local_artifacts(root_dir, include_iceberg=False):
+    tasks = ["core/publishM2", "storage/publishM2"]
+    if include_iceberg:
+        tasks.append("deltaIceberg/publishM2")
+    run_cmd(get_sbt_command(root_dir) + ["-batch"] + tasks)
 
 
 def delete_if_exists(path):
@@ -36,7 +126,7 @@ def run_scala_integration_tests(root_dir, version, test_name, extra_maven_repo, 
           % (str(version), scala_version))
     clear_artifact_cache()
     if use_local:
-        run_cmd(["build/sbt", "publishM2"])
+        publish_local_artifacts(root_dir, include_iceberg=False)
 
     test_dir = path.join(root_dir, "examples", "scala")
     test_src_dir = path.join(test_dir, "src", "main", "scala", "example")
@@ -52,7 +142,7 @@ def run_scala_integration_tests(root_dir, version, test_name, extra_maven_repo, 
                 continue
 
             try:
-                cmd = ["build/sbt", "runMain example.%s" % test_class]
+                cmd = get_sbt_command(root_dir) + ["runMain example.%s" % test_class]
                 print("\nRunning Scala tests in %s\n=====================" % test_class)
                 print("Command: %s" % " ".join(cmd))
                 run_cmd(cmd, stream_output=True, env=env)
@@ -65,7 +155,7 @@ def run_python_integration_tests(root_dir, version, test_name, extra_maven_repo,
     print("\n\n##### Running Python tests on version %s #####" % str(version))
     clear_artifact_cache()
     if use_local:
-        run_cmd(["build/sbt", "publishM2"])
+        publish_local_artifacts(root_dir, include_iceberg=False)
 
     test_dir = path.join(root_dir, path.join("examples", "python"))
     files_to_skip = {"using_with_pip.py", "missing_delta_storage_jar.py", "image_storage.py"}
@@ -77,7 +167,7 @@ def run_python_integration_tests(root_dir, version, test_name, extra_maven_repo,
 
     python_root_dir = path.join(root_dir, "python")
     extra_class_path = path.join(python_root_dir, path.join("delta", "testing"))
-    package = "io.delta:delta-core_2.12:" + version
+    package = "io.delta:delta-%s_2.13:%s" % (get_artifact_name(version), version)
 
     repo = extra_maven_repo if extra_maven_repo else ""
 
@@ -86,7 +176,7 @@ def run_python_integration_tests(root_dir, version, test_name, extra_maven_repo,
             print("\nSkipping Python tests in %s\n=====================" % test_file)
             continue
         try:
-            cmd = ["spark-submit",
+            cmd = [get_spark_submit_executable(),
                    "--driver-class-path=%s" % extra_class_path,  # for less verbose logging
                    "--packages", package,
                    "--repositories", repo, test_file]
@@ -107,7 +197,7 @@ def test_missing_delta_storage_jar(root_dir, version, use_local):
 
     clear_artifact_cache()
 
-    run_cmd(["build/sbt", "publishM2"])
+    publish_local_artifacts(root_dir, include_iceberg=False)
 
     print("Clearing delta-storage artifact")
     delete_if_exists(os.path.expanduser("~/.m2/repository/io/delta/delta-storage"))
@@ -119,12 +209,12 @@ def test_missing_delta_storage_jar(root_dir, version, use_local):
     test_file = path.join(root_dir, path.join("examples", "python", "missing_delta_storage_jar.py"))
     jar = path.join(
         os.path.expanduser("~/.m2/repository/io/delta/"),
-        "delta-core_2.12",
+        "delta-%s_2.13" % get_artifact_name(version),
         version,
-        "delta-core_2.12-%s.jar" % str(version))
+        "delta-%s_2.13-%s.jar" % (get_artifact_name(version), str(version)))
 
     try:
-        cmd = ["spark-submit",
+        cmd = [get_spark_submit_executable(),
                "--driver-class-path=%s" % extra_class_path,  # for less verbose logging
                "--jars", jar, test_file]
         print("\nRunning Python tests in %s\n=============" % test_file)
@@ -142,7 +232,7 @@ def run_dynamodb_logstore_integration_tests(root_dir, version, test_name, extra_
     )
     clear_artifact_cache()
     if use_local:
-        run_cmd(["build/sbt", "publishM2"])
+        publish_local_artifacts(root_dir, include_iceberg=False)
 
     test_dir = path.join(root_dir, path.join("storage-s3-dynamodb", "integration_tests"))
     test_files = [path.join(test_dir, f) for f in os.listdir(test_dir)
@@ -151,7 +241,7 @@ def run_dynamodb_logstore_integration_tests(root_dir, version, test_name, extra_
 
     python_root_dir = path.join(root_dir, "python")
     extra_class_path = path.join(python_root_dir, path.join("delta", "testing"))
-    packages = "io.delta:delta-core_2.12:" + version
+    packages = "io.delta:delta-%s_2.13:%s" % (get_artifact_name(version), version)
     packages += "," + "io.delta:delta-storage-s3-dynamodb:" + version
     if extra_packages:
         packages += "," + extra_packages
@@ -168,7 +258,7 @@ def run_dynamodb_logstore_integration_tests(root_dir, version, test_name, extra_
             print("\nSkipping DynamoDB logstore integration tests in %s\n============" % test_file)
             continue
         try:
-            cmd = ["spark-submit",
+            cmd = [get_spark_submit_executable(),
                    "--driver-class-path=%s" % extra_class_path,  # for less verbose logging
                    "--packages", packages] + repo_args + conf_args + [test_file]
             print("\nRunning DynamoDB logstore integration tests in %s\n=============" % test_file)
@@ -187,7 +277,7 @@ def run_s3_log_store_util_integration_tests():
     assert os.environ.get("S3_LOG_STORE_UTIL_TEST_RUN_UID") is not None, "S3_LOG_STORE_UTIL_TEST_RUN_UID must be set"
 
     try:
-        cmd = ["build/sbt", "project storage", "testOnly -- -n IntegrationTest"]
+        cmd = get_sbt_command(path.dirname(__file__)) + ["project storage", "testOnly -- -n IntegrationTest"]
         print("\nRunning IntegrationTests of storage\n=====================")
         print("Command: %s" % " ".join(cmd))
         run_cmd(cmd, stream_output=True, env=env)
@@ -199,8 +289,12 @@ def run_s3_log_store_util_integration_tests():
 def run_iceberg_integration_tests(root_dir, version, spark_version, iceberg_version, use_local):
     print("\n\n##### Running Iceberg tests on version %s #####" % str(version))
     clear_artifact_cache()
+    extra_maven_repo = None
+    local_repo_dir = get_local_maven_repo_dir()
     if use_local:
-        run_cmd(["build/sbt", "publishM2"])
+        publish_local_artifacts(root_dir, include_iceberg=True)
+        if local_repo_dir:
+            extra_maven_repo = to_file_uri(local_repo_dir)
 
     test_dir = path.join(root_dir, path.join("delta-iceberg", "integration_tests"))
 
@@ -211,21 +305,29 @@ def run_iceberg_integration_tests(root_dir, version, spark_version, iceberg_vers
     python_root_dir = path.join(root_dir, "python")
     extra_class_path = path.join(python_root_dir, path.join("delta", "testing"))
     package = ','.join([
-        "io.delta:delta-core_2.12:" + version,
-        "io.delta:delta-iceberg_2.12:" + version,
-        "org.apache.iceberg:iceberg-spark-runtime-{}_2.12:{}".format(spark_version, iceberg_version)])
-
-    repo = ""
+        "io.delta:delta-%s_2.13:%s" % (get_artifact_name(version), version),
+        "io.delta:delta-iceberg_2.13:" + version,
+        "org.apache.iceberg:iceberg-spark-runtime-{}_2.13:{}".format(spark_version, iceberg_version)])
+    repo_args = ["--repositories", extra_maven_repo] if extra_maven_repo else []
+    spark_submit = get_spark_submit_executable()
+    spark_env = get_spark_submit_env()
 
     for test_file in test_files:
         try:
-            cmd = ["spark-submit",
-                   "--driver-class-path=%s" % extra_class_path,  # for less verbose logging
-                   "--packages", package,
-                   "--repositories", repo, test_file]
+            if os.name == "nt":
+                submit_args = [f"--driver-class-path={extra_class_path}",
+                               "--packages", package] + repo_args + ["pyspark-shell"]
+                run_env = dict(spark_env)
+                run_env["PYSPARK_SUBMIT_ARGS"] = " ".join(submit_args)
+                cmd = [sys.executable, test_file]
+            else:
+                run_env = spark_env
+                cmd = [spark_submit,
+                       "--driver-class-path=%s" % extra_class_path,
+                       "--packages", package] + repo_args + [test_file]
             print("\nRunning Iceberg tests in %s\n=============" % test_file)
             print("Command: %s" % " ".join(cmd))
-            run_cmd(cmd, stream_output=True)
+            run_cmd(cmd, stream_output=True, env=run_env)
         except:
             print("Failed Iceberg tests in %s" % (test_file))
             raise
@@ -257,7 +359,7 @@ def run_pip_installation_tests(root_dir, version, use_testpypi, extra_maven_repo
     for test in tests:
         test_file = path.join(root_dir, path.join("examples", "python", test))
         print("\nRunning Python tests in %s\n=============" % test_file)
-        test_cmd = ["python3", test_file]
+        test_cmd = [sys.executable, test_file]
         print("Test command: %s" % str(test_cmd))
         try:
             run_cmd(test_cmd, stream_output=True, env=env)
@@ -353,8 +455,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--scala-version",
         required=False,
-        default="2.12",
-        help="Specify scala version for scala tests only, valid values are '2.12' and '2.13'")
+        default="2.13",
+        help="Specify scala version for scala tests only")
     parser.add_argument(
         "--pip-only",
         required=False,
@@ -415,19 +517,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "--iceberg-spark-version",
         required=False,
-        default="3.3",
+        default="4.0",
         help="Spark version for the Iceberg library")
     parser.add_argument(
         "--iceberg-lib-version",
         required=False,
-        default="1.0.0",
+        default="1.11.0",
         help="Iceberg Spark Runtime library version")
 
     args = parser.parse_args()
 
-    if args.scala_version not in ["2.12", "2.13"]:
-        raise Exception("Scala version can only be specified as --scala-version 2.12 or " +
-                        "--scala-version 2.13")
+    if args.scala_version != "2.13":
+        raise Exception("Scala version can only be specified as --scala-version 2.13")
 
     if args.pip_only and args.no_pip:
         raise Exception("Cannot specify both --pip-only and --no-pip")

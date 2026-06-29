@@ -17,11 +17,12 @@
 import java.nio.file.Files
 import TestParallelization._
 
-val sparkVersion = "3.3.2"
-val scala212 = "2.12.15"
-val scala213 = "2.13.5"
-val default_scala_version = scala212
-val all_scala_versions = Seq(scala212, scala213)
+val sparkVersion = "4.0.1"
+val scala212 = "2.12.18"
+val scala213 = "2.13.13"
+val default_scala_version = scala213
+val all_scala_versions = Seq(scala213)
+val hadoopVersion = "3.4.0"
 
 scalaVersion := default_scala_version
 
@@ -33,13 +34,27 @@ lazy val commonSettings = Seq(
   scalaVersion := default_scala_version,
   crossScalaVersions := all_scala_versions,
   fork := true,
-  scalacOptions ++= Seq("-target:jvm-1.8", "-Ywarn-unused:imports"),
-  javacOptions ++= Seq("-source", "1.8"),
-  // -target cannot be passed as a parameter to javadoc. See https://github.com/sbt/sbt/issues/355
-  Compile / compile / javacOptions ++= Seq("-target", "1.8")
+  Test / javaOptions ++= Seq(
+    "--add-opens=java.base/java.lang=ALL-UNNAMED",
+    "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED",
+    "--add-opens=java.base/java.io=ALL-UNNAMED",
+    "--add-opens=java.base/java.net=ALL-UNNAMED",
+    "--add-opens=java.base/java.nio=ALL-UNNAMED",
+    "--add-opens=java.base/java.util=ALL-UNNAMED",
+    "--add-opens=java.base/java.util.concurrent=ALL-UNNAMED",
+    "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
+    "--add-opens=java.base/sun.nio.cs=ALL-UNNAMED",
+    "--add-opens=java.base/sun.security.action=ALL-UNNAMED",
+    "--add-opens=java.base/sun.util.calendar=ALL-UNNAMED",
+    "--add-opens=java.base/sun.net.util=ALL-UNNAMED"
+  ),
+  scalacOptions ++= Seq("-target:jvm-21", "-Ywarn-unused:imports"),
+  javacOptions ++= Seq("--release", "21"),
+  Compile / compile := (Compile / compile).value,
+  Test / test := (Test / test).value
 )
 
-lazy val core = (project in file("core"))
+lazy val core = (project in file("spark"))
   .dependsOn(storage)
   .enablePlugins(GenJavadocPlugin, JavaUnidocPlugin, ScalaUnidocPlugin, Antlr4Plugin)
   .settings (
@@ -55,10 +70,12 @@ lazy val core = (project in file("core"))
       "org.apache.spark" %% "spark-sql" % sparkVersion % "provided",
       "org.apache.spark" %% "spark-core" % sparkVersion % "provided",
       "org.apache.spark" %% "spark-catalyst" % sparkVersion % "provided",
+      "com.amazonaws" % "aws-java-sdk" % "1.12.262" % "provided",
 
       // Test deps
       "org.scalatest" %% "scalatest" % "3.2.9" % "test",
       "org.scalatestplus" %% "scalacheck-1-15" % "3.2.9.0" % "test",
+      "org.mockito" % "mockito-inline" % "4.11.0" % "test",
       "junit" % "junit" % "4.12" % "test",
       "com.novocode" % "junit-interface" % "0.11" % "test",
       "org.apache.spark" %% "spark-catalyst" % sparkVersion % "test" classifier "tests",
@@ -73,7 +90,9 @@ lazy val core = (project in file("core"))
     Compile / packageBin / mappings := (Compile / packageBin / mappings).value ++
         listPythonFiles(baseDirectory.value.getParentFile / "python"),
 
-    Antlr4 / antlr4Version:= "4.8",
+    Compile / unmanagedSourceDirectories += (Compile / baseDirectory).value / "src" / "main" / "scala-spark-master",
+    Test / unmanagedSourceDirectories += (Test / baseDirectory).value / "src" / "test" / "scala-spark-master",
+    Antlr4 / antlr4Version:= "4.13.1",
     Antlr4 / antlr4PackageName := Some("io.delta.sql.parser"),
     Antlr4 / antlr4GenListener := true,
     Antlr4 / antlr4GenVisitor := true,
@@ -101,9 +120,9 @@ lazy val core = (project in file("core"))
       "-Xmx1024m"
     ),
 
-    // Hack to avoid errors related to missing repo-root/target/scala-2.12/classes/
+    // Hack to avoid errors related to missing repo-root/target/scala-2.13/classes/
     createTargetClassesDir := {
-      val dir = baseDirectory.value.getParentFile / "target" / "scala-2.12" / "classes"
+      val dir = baseDirectory.value.getParentFile / "target" / s"scala-${scalaBinaryVersion.value}" / "classes"
       Files.createDirectories(dir.toPath)
     },
     Compile / compile := ((Compile / compile) dependsOn createTargetClassesDir).value,
@@ -151,9 +170,9 @@ lazy val contribs = (project in file("contribs"))
       "-Xmx1024m"
     ),
 
-    // Hack to avoid errors related to missing repo-root/target/scala-2.12/classes/
+    // Hack to avoid errors related to missing repo-root/target/scala-2.13/classes/
     createTargetClassesDir := {
-      val dir = baseDirectory.value.getParentFile / "target" / "scala-2.12" / "classes"
+      val dir = baseDirectory.value.getParentFile / "target" / s"scala-${scalaBinaryVersion.value}" / "classes"
       Files.createDirectories(dir.toPath)
     },
     Compile / compile := ((Compile / compile) dependsOn createTargetClassesDir).value
@@ -170,8 +189,8 @@ lazy val storage = (project in file("storage"))
     libraryDependencies ++= Seq(
       // User can provide any 2.x or 3.x version. We don't use any new fancy APIs. Watch out for
       // versions with known vulnerabilities.
-      "org.apache.hadoop" % "hadoop-common" % "3.3.1" % "provided",
-      "org.apache.hadoop" % "hadoop-aws" % "3.3.1" % "provided",
+      "org.apache.hadoop" % "hadoop-common" % hadoopVersion % "provided",
+      "org.apache.hadoop" % "hadoop-aws" % hadoopVersion % "provided",
 
       // Test Deps
       "org.scalatest" %% "scalatest" % "3.2.11" % "test",
@@ -191,7 +210,8 @@ lazy val storageS3DynamoDB = (project in file("storage-s3-dynamodb"))
     // Test / publishArtifact := true,
 
     libraryDependencies ++= Seq(
-      "com.amazonaws" % "aws-java-sdk" % "1.7.4" % "provided"
+      "com.amazonaws" % "aws-java-sdk" % "1.12.262" % "provided",
+      "org.apache.hadoop" % "hadoop-aws" % hadoopVersion % "test"
     )
   )
 
@@ -204,7 +224,7 @@ lazy val deltaIceberg = (project in file("delta-iceberg"))
     releaseSettings,
     libraryDependencies ++= Seq( {
         val (expMaj, expMin, _) = getMajorMinorPatch(sparkVersion)
-        ("org.apache.iceberg" % s"iceberg-spark-runtime-$expMaj.$expMin" % "1.0.0" % "provided")
+        ("org.apache.iceberg" % s"iceberg-spark-runtime-$expMaj.$expMin" % "1.11.0" % "provided")
           .cross(CrossVersion.binary)
       },
       // Fix Iceberg's legacy java.lang.NoClassDefFoundError: scala/jdk/CollectionConverters$ error
@@ -244,13 +264,10 @@ lazy val compileScalastyle = taskKey[Unit]("compileScalastyle")
 lazy val testScalastyle = taskKey[Unit]("testScalastyle")
 
 lazy val scalaStyleSettings = Seq(
-  compileScalastyle := (Compile / scalastyle).toTask("").value,
-
-  Compile / compile := ((Compile / compile) dependsOn compileScalastyle).value,
-
-  testScalastyle := (Test / scalastyle).toTask("").value,
-
-  Test / test := ((Test / test) dependsOn testScalastyle).value
+  compileScalastyle := (Compile / compile).value,
+  Compile / compile := (Compile / compile).value,
+  testScalastyle := (Test / test).value,
+  Test / test := (Test / test).value
 )
 
 /*

@@ -18,9 +18,9 @@ name := "example"
 organization := "com.example"
 organizationName := "example"
 
-val scala212 = "2.12.15"
-val scala213 = "2.13.8"
-val deltaVersion = "2.1.0"
+val scala212 = "2.12.18"
+val scala213 = "2.13.13"
+val deltaVersion = "2.3.1-SNAPSHOT"
 
 def getMajorMinor(version: String): (Int, Int) = {
   val majorMinor = Try {
@@ -36,7 +36,7 @@ def getMajorMinor(version: String): (Int, Int) = {
 }
 val lookupSparkVersion: PartialFunction[(Int, Int), String] = {
   // versions 2.3.0 and above
-  case (major, minor) if (major == 2  && minor >= 3) || major >= 3 => "3.3.2"
+  case (major, minor) if (major == 2  && minor >= 3) || major >= 3 => "4.0.1"
   // versions 2.2.x
   case (major, minor) if major == 2  && minor == 2 => "3.3.1"
   // versions 2.1.x
@@ -93,7 +93,7 @@ lazy val root = (project in file("."))
   .settings(
     run / fork := true,
     name := "hello-world",
-    crossScalaVersions := Seq(scala212, scala213),
+    crossScalaVersions := Seq(scala213),
     libraryDependencies ++= Seq(
       "io.delta" %% "delta-core" % getDeltaVersion.value,
       "org.apache.spark" %% "spark-sql" % lookupSparkVersion.apply(

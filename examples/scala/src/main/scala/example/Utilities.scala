@@ -40,8 +40,8 @@ object Utilities {
     println("Create a parquet table")
     val data = spark.range(0, 5)
     val file = new File("/tmp/parquet-table")
-    val path = file.getAbsolutePath
-    data.write.format("parquet").save(path)
+    val path = file.getAbsolutePath.replace("\\", "/")
+    data.write.format("parquet").mode("overwrite").save(path)
 
     // Convert to delta
     println("Convert to Delta")
@@ -72,10 +72,10 @@ object Utilities {
 
     // SQL utility commands
     println("SQL Vacuum")
-    spark.sql(s"VACUUM '$path' RETAIN 169 HOURS")
+    spark.sql(s"VACUUM delta.`$path` RETAIN 169 HOURS")
 
     println("SQL Describe History")
-    println(spark.sql(s"DESCRIBE HISTORY '$path'").collect())
+    println(spark.sql(s"DESCRIBE HISTORY delta.`$path`").collect())
 
     // Cleanup
     FileUtils.deleteDirectory(new File(path))

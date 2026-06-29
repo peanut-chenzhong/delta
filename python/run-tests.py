@@ -20,6 +20,44 @@ import os
 import subprocess
 import shutil
 from os import path
+import sys
+
+
+def get_artifact_name(version):
+    return "core"
+
+
+def get_spark_submit_executable():
+    if os.name == "nt":
+        candidates = [
+            shutil.which("spark-submit.cmd"),
+            shutil.which("spark-submit"),
+            path.join(sys.exec_prefix, "Scripts", "spark-submit.cmd"),
+        ]
+        for candidate in candidates:
+            if candidate and path.exists(candidate):
+                return candidate
+    else:
+        candidate = shutil.which("spark-submit")
+        if candidate and path.exists(candidate):
+            return candidate
+    return "spark-submit"
+
+
+def get_sbt_command(root_dir):
+    local_sbt = path.join(root_dir, "build", "sbt")
+    if os.name == "nt":
+        bash = (
+            shutil.which("bash") or
+            (r"C:\Program Files\Git\bin\bash.exe"
+             if path.exists(r"C:\Program Files\Git\bin\bash.exe") else None) or
+            (r"C:\Program Files\Git\usr\bin\bash.exe"
+             if path.exists(r"C:\Program Files\Git\usr\bin\bash.exe") else None)
+        )
+        if bash and path.exists(local_sbt):
+            return [bash, local_sbt]
+        return [shutil.which("sbt") or shutil.which("sbt.bat") or "sbt"]
+    return [local_sbt]
 
 
 def test(root_dir, package):
@@ -35,7 +73,7 @@ def test(root_dir, package):
 
     for test_file in test_files:
         try:
-            cmd = ["spark-submit",
+            cmd = [get_spark_submit_executable(),
                    "--driver-class-path=%s" % extra_class_path,
                    "--packages", package, test_file]
             print("Running tests in %s\n=============" % test_file)
@@ -56,16 +94,15 @@ def delete_if_exists(path):
 def prepare(root_dir):
     print("##### Preparing python tests & building packages #####")
     # Build package with python files in it
-    sbt_path = path.join(root_dir, path.join("build", "sbt"))
     delete_if_exists(os.path.expanduser("~/.ivy2/cache/io.delta"))
     delete_if_exists(os.path.expanduser("~/.m2/repository/io/delta/"))
-    run_cmd([sbt_path, "clean", "publishM2"], stream_output=True)
+    run_cmd(get_sbt_command(root_dir) + ["clean", "publishM2"], stream_output=True)
 
     # Get current release which is required to be loaded
     version = '0.0.0'
     with open(os.path.join(root_dir, "version.sbt")) as fd:
         version = fd.readline().split('"')[1]
-    package = "io.delta:delta-core_2.12:" + version
+    package = "io.delta:delta-%s_2.13:%s" % (get_artifact_name(version), version)
     return package
 
 
@@ -141,11 +178,11 @@ def run_pypi_packaging_tests(root_dir):
 
     # generate artifacts
     run_cmd(
-        ["python3", "setup.py", "bdist_wheel"],
+        [sys.executable, "setup.py", "bdist_wheel"],
         stream_output=True,
-        stderr=open('/dev/null', 'w'))
+        stderr=open(os.devnull, 'w'))
 
-    run_cmd(["python3", "setup.py", "sdist"], stream_output=True)
+    run_cmd([sys.executable, "setup.py", "sdist"], stream_output=True)
 
     # we need, for example, 1.1.0_SNAPSHOT not 1.1.0-SNAPSHOT
     version_formatted = version.replace("-", "_")
@@ -157,7 +194,7 @@ def run_pypi_packaging_tests(root_dir):
 
     # run test python file directly with python and not with spark-submit
     test_file = path.join(root_dir, path.join("examples", "python", "using_with_pip.py"))
-    test_cmd = ["python3", test_file]
+    test_cmd = [sys.executable, test_file]
     try:
         print("### Starting tests...")
         run_cmd(test_cmd, stream_output=True)

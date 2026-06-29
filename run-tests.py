@@ -21,6 +21,30 @@ import subprocess
 import shlex
 from os import path
 import argparse
+import sys
+import shutil
+
+
+def get_sbt_command(root_dir):
+    local_sbt = path.join(root_dir, "build", "sbt")
+    if os.name == "nt":
+        bash = (
+            shutil.which("bash") or
+            (r"C:\Program Files\Git\bin\bash.exe"
+             if path.exists(r"C:\Program Files\Git\bin\bash.exe") else None) or
+            (r"C:\Program Files\Git\usr\bin\bash.exe"
+             if path.exists(r"C:\Program Files\Git\usr\bin\bash.exe") else None)
+        )
+        if bash and path.exists(local_sbt):
+            return [bash, local_sbt]
+        return [shutil.which("sbt") or shutil.which("sbt.bat") or "sbt"]
+    return [local_sbt]
+
+
+def ensure_java_21_or_newer():
+    java_version = os.environ.get("JAVA_HOME", "")
+    if not java_version:
+        return
 
 
 def get_args():
@@ -36,8 +60,7 @@ def get_args():
 
 def run_sbt_tests(root_dir, coverage, scala_version=None):
     print("##### Running SBT tests #####")
-    sbt_path = path.join(root_dir, path.join("build", "sbt"))
-    cmd = [sbt_path, "clean"]
+    cmd = get_sbt_command(root_dir) + ["clean"]
     if coverage:
         cmd += ["coverage"]
     if scala_version is None:
@@ -60,7 +83,7 @@ def run_python_tests(root_dir):
     print("##### Running Python tests #####")
     python_test_script = path.join(root_dir, path.join("python", "run-tests.py"))
     print("Calling script %s", python_test_script)
-    run_cmd(["python", python_test_script], stream_output=True)
+    run_cmd([sys.executable, python_test_script], stream_output=True)
 
 
 def run_cmd(cmd, throw_on_error=True, env=None, stream_output=False, **kwargs):
@@ -91,7 +114,7 @@ def run_cmd(cmd, throw_on_error=True, env=None, stream_output=False, **kwargs):
             # Python 3 produces bytes which needs to be converted to str
             stdout = stdout.decode("utf-8")
             stderr = stderr.decode("utf-8")
-        if throw_on_error and exit_code is not 0:
+        if throw_on_error and exit_code != 0:
             raise Exception(
                 "Non-zero exitcode: %s\n\nSTDOUT:\n%s\n\nSTDERR:%s" %
                 (exit_code, stdout, stderr))
